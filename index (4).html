@@ -1,0 +1,286 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Hand Space AR</title>
+<style>
+*{box-sizing:border-box;margin:0}
+body{overflow:hidden;background:#000;color:#fff;font:15px system-ui,sans-serif;touch-action:none;user-select:none}
+#cam,#css,#gl,#hands{position:fixed;inset:0;width:100vw;height:100vh}
+#cam{object-fit:cover}
+.win video{display:block;width:320px;height:180px;background:#000;border-radius:10px}
+textarea{width:320px;font:inherit;color:#fff;background:#0006;border:0;border-radius:10px;padding:8px}
+.keys{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}.keys button:last-child{grid-column:span 4}
+#gl,#hands{pointer-events:none}
+#css{z-index:1}#gl{z-index:2}#hands{z-index:60}
+button{font:inherit;color:#fff;background:#ffffff1c;border:1px solid #ffffff44;border-radius:18px;padding:5px 11px}
+.win{background:#181c2a;border-radius:16px;padding:8px;width:336px}
+header,.bar{display:flex;gap:5px;align-items:center}
+header{padding-bottom:7px}header b{flex:1}
+.bar{padding-top:7px;justify-content:center}
+.bar button{font-size:13px;padding:6px 8px}
+iframe{display:block;border:0;border-radius:10px;width:320px;height:190px}
+.big{font-size:38px;text-align:center}
+.small{text-align:center;font-size:13px;line-height:1.8}
+#menu{position:fixed;z-index:50;left:50%;top:50%;translate:-50% -50%;display:grid;grid-template-columns:repeat(5,60px);gap:6px;background:#181c2aee;padding:10px;border-radius:20px}
+#menu button{width:60px;height:54px;border-radius:14px;padding:0;font-size:19px;line-height:1.1}
+#menu small{display:block;font-size:9px}
+#open{position:fixed;z-index:40;right:10px;bottom:10px;background:#181c2a}
+#pal{position:fixed;z-index:40;left:10px;top:20%;display:grid;gap:10px}
+#pal button{width:40px;height:40px;border-radius:50%}
+#start{position:fixed;inset:0;z-index:90;background:#181c2a;display:grid;place-content:center;gap:14px;text-align:center;padding:24px}
+#go{background:#ffb000;color:#181c2a;font-weight:700;padding:12px 22px;justify-self:center}
+#msg{position:fixed;z-index:95;left:5vw;width:90vw;top:8px;text-align:center;color:#ffd166;text-shadow:0 1px 4px #000;pointer-events:none}
+[hidden]{display:none!important}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js"}}</script>
+</head>
+<body>
+<video id="cam" playsinline muted></video>
+<canvas id="gl"></canvas>
+<div id="menu" hidden></div>
+<div id="pal" hidden>
+<button data-a="color" data-c="#5cff7a" style="background:#5cff7a"></button>
+<button data-a="color" data-c="#ffd23f" style="background:#ffd23f"></button>
+<button data-a="color" data-c="#ff3d9a" style="background:#ff3d9a"></button>
+<button data-a="color" data-c="#4fe3ff" style="background:#4fe3ff"></button>
+</div>
+<button id="open" data-a="menu">Menu</button>
+<canvas id="hands"></canvas>
+<div id="start"><h1>Hand Space AR</h1><p>Hold the phone sideways, facing the room.</p><button id="go">Start AR</button></div>
+<div id="msg"></div>
+
+<script type="module">
+import * as THREE from 'three';
+import {CSS3DRenderer,CSS3DObject} from 'https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/renderers/CSS3DRenderer.js';
+const $=s=>document.querySelector(s);
+const cam=$('#cam'),hc=$('#hands'),hx=hc.getContext('2d'),menu=$('#menu');
+const R=750,rad=THREE.MathUtils.degToRad,clamp=THREE.MathUtils.clamp,V=()=>new THREE.Vector3();
+const camera=new THREE.PerspectiveCamera(40,1,1,5000),scene=new THREE.Scene(),room=new THREE.Group(),ink=new THREE.Group();
+scene.add(room);room.add(ink);
+const css=new CSS3DRenderer();css.domElement.id='css';document.body.append(css.domElement);
+const gl=new THREE.WebGLRenderer({canvas:$('#gl'),alpha:true,antialias:false});
+
+// name: title, content, yaw, pitch, shown
+const W={
+ yt:['YouTube','<iframe referrerpolicy="strict-origin-when-cross-origin" allow="autoplay" src="https://www.youtube.com/embed/aqz-KE-bpKQ?enablejsapi=1&playsinline=1"></iframe><div class="bar"><button data-a="back">-10s</button><button data-a="playVideo">Play</button><button data-a="pauseVideo">Pause</button><button data-a="fwd">+10s</button><button data-a="unMute">Sound</button><button data-a="link">Link</button></div>',0,5,1],
+ stocks:['Stocks','<iframe data-src="https://s.tradingview.com/widgetembed/?symbol=BSE%3ASENSEX&interval=D&theme=dark"></iframe>',29,4,0],
+ help:['Hand controls','<p class="small">Point and hold still to click<br>Pinch to click<br>Pinch and hold a window to move it<br>Tap − or + to resize<br>Open palm, hold still for the menu</p>',-29,5,1],
+ clock:['Clock','<div class="big" id="time"></div><p class="small" id="date"></p>',-29,-12,1],
+ weather:['Weather','<div class="big" id="temp">--</div><p class="small" id="wx">Allow location to load</p>',0,-16,1],
+ spotify:['Spotify','<div id="sp"></div><div class="bar"><button data-a="toggle">Play / pause</button></div>',0,0,0],
+ map:['Map','<iframe></iframe>',0,0,0],
+ video:['My video','<video playsinline></video><div class="bar"><input type="file" accept="video/*"></div><div class="bar"><button data-a="vback">-10s</button><button data-a="vplay">Play / pause</button><button data-a="vfwd">+10s</button></div>',0,0,0],
+ calc:['Calculator','<div class="big" id="out">0</div><div class="keys">'+[...'789÷456×123−C0.+='].map(k=>`<button data-a="key">${k}</button>`).join('')+'</div>',0,0,0],
+ timer:['Stopwatch','<div class="big" id="sw"></div><div class="bar"><button data-a="swgo">Start / stop</button><button data-a="swreset">Reset</button></div>',0,0,0],
+ notes:['Notes','<textarea rows="6" placeholder="Tap with a finger to type"></textarea>',0,0,0]
+};
+const wins={},face=o=>o.lookAt(0,0,0),E=(n,s)=>wins[n].element.querySelector(s);
+for(const [name,[title,html,yaw,pitch,on]] of Object.entries(W)){
+ const el=document.createElement('div');el.className='win';
+ el.innerHTML=`<header><b>${title}</b><button data-a="small">−</button><button data-a="large">+</button><button data-a="close">✕</button></header>${html}`;
+ const o=new CSS3DObject(el),y=rad(yaw),p=rad(pitch);el.obj=o;o.visible=!!on;
+ o.position.set(Math.sin(y)*Math.cos(p),Math.sin(p),-Math.cos(y)*Math.cos(p)).multiplyScalar(R);
+ room.add(o);face(o);wins[name]=o;
+}
+const toy=new THREE.Mesh(new THREE.TorusKnotGeometry(45,14,96,12),new THREE.MeshNormalMaterial());
+toy.visible=false;room.add(toy);
+
+let timer;
+const say=(s,ms=3000)=>{$('#msg').textContent=s;clearTimeout(timer);timer=setTimeout(()=>$('#msg').textContent='',ms)};
+const forward=()=>camera.getWorldDirection(V());
+const ray=(x,y)=>V().set(x/innerWidth*2-1,1-y/innerHeight*2,.5).unproject(camera).normalize();
+const onScreen=o=>{const v=o.getWorldPosition(V()).project(camera);return {x:(v.x+1)/2*innerWidth,y:(1-v.y)/2*innerHeight}};
+const moveTo=(o,dir,d=R)=>{o.position.copy(room.worldToLocal(dir.clone().multiplyScalar(d)));face(o)};
+function size(){
+ const w=innerWidth,h=innerHeight,vw=cam.videoWidth||1280,vh=cam.videoHeight||720;
+ const f=Math.max(w/vw,h/vh)*Math.max(vw,vh)/2/Math.tan(rad(33));
+ camera.fov=2*Math.atan(h/2/f)*180/Math.PI;camera.aspect=w/h;camera.updateProjectionMatrix();
+ css.setSize(w,h);gl.setPixelRatio(1);gl.setSize(w,h,false);hc.width=w;hc.height=h;
+}
+
+// phone motion keeps windows fixed in the room
+const eu=new THREE.Euler(),q1=new THREE.Quaternion(-Math.SQRT1_2,0,0,Math.SQRT1_2),qs=new THREE.Quaternion(),tq=new THREE.Quaternion(),Z=new THREE.Vector3(0,0,1),Y=new THREE.Vector3(0,1,0);
+let centred=false;
+function recentre(){const d=forward();room.rotation.y=Math.atan2(-d.x,-d.z);room.updateMatrixWorld(true)}
+function orient(e){
+ if(e.alpha==null)return;
+ eu.set(rad(e.beta),rad(e.alpha),-rad(e.gamma),'YXZ');
+ tq.setFromEuler(eu).multiply(q1).multiply(qs.setFromAxisAngle(Z,-rad(screen.orientation?.angle||0)));
+ if(!centred){centred=true;camera.quaternion.copy(tq);recentre()}
+}
+
+let pos,spotify,ytTime=0;
+const where=()=>pos??=new Promise((ok,no)=>navigator.geolocation.getCurrentPosition(p=>ok(p.coords),no));
+async function load(n){
+ const f=E(n,'iframe[data-src]');if(f&&f.getAttribute('src')!==f.dataset.src)f.src=f.dataset.src;
+ if(n==='spotify'&&!window.onSpotifyIframeApiReady){
+  window.onSpotifyIframeApiReady=api=>api.createController(E('spotify','#sp'),{uri:'spotify:playlist:37i9dQZF1DXcBWIGoYBM5M',width:320,height:190},c=>spotify=c);
+  const s=document.createElement('script');s.src='https://open.spotify.com/embed/iframe-api/v1';document.body.append(s);
+ }
+ if(n==='map')try{const c=await where(),m=E('map','iframe'),a=c.latitude,o=c.longitude;
+  if(!m.src||m.src==='about:blank')m.src=`https://www.openstreetmap.org/export/embed.html?bbox=${o-.01},${a-.006},${o+.01},${a+.006}&layer=mapnik&marker=${a},${o}`;
+ }catch{say('Map needs location permission')}
+}
+async function weather(){
+ try{
+  const c=await where();
+  const j=await(await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${c.latitude}&longitude=${c.longitude}&current=temperature_2m,relative_humidity_2m,wind_speed_10m,weather_code&hourly=temperature_2m&forecast_hours=5&timezone=auto`)).json();
+  const n=j.current,k=n.weather_code;
+  E('weather','#temp').textContent=`${k<1?'☀️':k<4?'⛅':k<50?'🌫️':k<95?'🌧️':'⛈️'} ${Math.round(n.temperature_2m)}°C`;
+  E('weather','#wx').innerHTML=`Humidity ${n.relative_humidity_2m}%, wind ${n.wind_speed_10m} km/h<br>`+j.hourly.time.map((t,i)=>`${t.slice(11,13)}h ${Math.round(j.hourly.temperature_2m[i])}°`).join(' &nbsp; ');
+ }catch{E('weather','#wx').textContent='Weather needs location and internet'}
+}
+setInterval(()=>{const d=new Date();
+ E('clock','#time').textContent=d.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});
+ E('clock','#date').textContent=d.toLocaleDateString([],{weekday:'long',day:'numeric',month:'short'})},1000);
+
+const save=()=>{try{localStorage.hs2=JSON.stringify(Object.fromEntries(Object.entries(wins).map(([n,o])=>[n,[...o.position.toArray(),o.scale.x,o.visible]])))}catch{}};
+function restore(){try{
+ for(const [n,[x,y,z,k,v]] of Object.entries(JSON.parse(localStorage.hs2))){const o=wins[n];o.position.set(x,y,z);o.scale.setScalar(k);o.visible=v;face(o)}
+ say('Welcome back. Layout restored.');
+}catch{}}
+
+const items=[['yt','▶️','YouTube','#e62b3a'],['video','🎬','My video','#c0392b'],['spotify','🎵','Spotify','#168d40'],['stocks','📈','Stocks','#14805e'],['map','🗺️','Map','#2f6fed'],['weather','⛅','Weather','#c98212'],['clock','🕒','Clock','#8a4bd8'],['calc','🧮','Calculator','#00796b'],['timer','⏱️','Stopwatch','#6d4c41'],['notes','📝','Notes','#a67c00'],['help','✋','Help','#5b6478'],['draw','✏️','Draw','#d6337c'],['clear','🧽','Clear','#9a5518'],['toy','🧊','3D','#12879b'],['photo','📷','Photo','#455a64'],['torch','🔦','Torch','#b08900'],['voice','🎙️','Voice','#7b1fa2'],['gather','🧲','Gather','#00838f'],['centre','🎯','Recentre','#3949ab'],['menu','✕','Close','#222']];
+for(const [a,icon,label,color] of items){
+ const b=document.createElement('button');b.innerHTML=`${icon}<small>${label}</small>`;b.dataset.a=a;b.style.background=color;menu.append(b);
+}
+function showMenu(){menu.hidden=!menu.hidden}
+const ytf=E('yt','iframe');
+const yt=(func,args=[])=>ytf.contentWindow.postMessage(JSON.stringify({event:'command',func,args}),'*');
+ytf.addEventListener('load',()=>ytf.contentWindow.postMessage('{"event":"listening","id":1}','*'));
+addEventListener('message',e=>{try{const t=JSON.parse(e.data).info.currentTime;if(t!=null)ytTime=t}catch{}});
+
+let drawing=false,color='#4fe3ff',expr='',swT=0,swStart=0,torch=false;
+if(!location.protocol.startsWith('http')){ytf.removeAttribute('src');ytf.srcdoc='<body style="font:16px sans-serif;color:#fff;padding:20px">YouTube needs a web link (https). Open this app from GitHub Pages, or use My video for files on your phone.</body>'}
+E('video','input').onchange=e=>{const f=e.target.files[0];if(!f)return;const v=E('video','video');v.src=URL.createObjectURL(f);v.play()};
+const note=E('notes','textarea');try{note.value=localStorage.note||''}catch{}
+note.oninput=()=>{try{localStorage.note=note.value}catch{}};
+setInterval(()=>{const t=swT+(swStart?Date.now()-swStart:0);E('timer','#sw').textContent=`${String(t/60000|0).padStart(2,'0')}:${(t%60000/1000).toFixed(1).padStart(4,'0')}`},100);
+function photo(){
+ const c=document.createElement('canvas');c.width=innerWidth;c.height=innerHeight;
+ const x=c.getContext('2d'),s=Math.max(c.width/cam.videoWidth,c.height/cam.videoHeight),w=cam.videoWidth*s,h=cam.videoHeight*s;
+ x.drawImage(cam,(c.width-w)/2,(c.height-h)/2,w,h);gl.render(scene,camera);x.drawImage(gl.domElement,0,0,c.width,c.height);
+ const l=document.createElement('a');l.href=c.toDataURL('image/jpeg');l.download=`handspace-${Date.now()}.jpg`;l.click();say('Photo saved (camera and drawings)');
+}
+function voice(){
+ const SR=window.SpeechRecognition||window.webkitSpeechRecognition;if(!SR)return say('Voice needs Chrome');
+ const v=new SR();v.lang='en-IN';
+ v.onresult=ev=>{const t=ev.results[0][0].transcript.toLowerCase(),hit=items.find(([k,,label])=>k!=='voice'&&t.includes(label.toLowerCase()));say(`Heard: ${t}`);if(hit)menu.querySelector(`[data-a="${hit[0]}"]`).click()};
+ v.onerror=()=>say('Voice did not work, try again');v.start();say('Say a name, like "calculator"',5000);
+}
+document.addEventListener('click',e=>{
+ const b=e.target.closest('[data-a]');if(!b)return;
+ const a=b.dataset.a,o=b.closest('.win')?.obj;
+ if(a==='menu')return showMenu();
+ if(b.parentElement===menu)menu.hidden=true;
+ if(a==='close'){o.visible=false;const n=Object.keys(wins).find(k=>wins[k]===o),f=E(n,'iframe');
+  E(n,'video')?.pause();if(n==='yt')yt('pauseVideo');else if(n==='spotify')spotify?.pause?.();else if(f)f.src='about:blank'}
+ else if(a==='small'||a==='large')o.scale.setScalar(clamp(o.scale.x*(a==='large'?1.2:1/1.2),.5,2.5));
+ else if(wins[a]){wins[a].visible=true;moveTo(wins[a],forward());load(a)}
+ else if(a==='draw'){drawing=!drawing;$('#pal').hidden=!drawing;say(drawing?'Draw mode on: pinch to draw':'Draw mode off')}
+ else if(a==='color')color=b.dataset.c;
+ else if(a==='clear'){ink.children.forEach(m=>m.geometry.dispose());ink.clear()}
+ else if(a==='toy'){toy.visible=!toy.visible;if(toy.visible)moveTo(toy,forward(),500)}
+ else if(a==='centre')recentre();
+ else if(a==='toggle')spotify?.togglePlay();
+ else if(a==='link'){const m=(prompt('Paste a YouTube link')||'').match(/(?:v=|youtu\.be\/|shorts\/|live\/)([\w-]{11})/);if(m)yt('loadVideoById',[m[1]])}
+ else if(a==='vplay'){const v=E('video','video');v.paused?v.play():v.pause()}
+ else if(a==='vback'||a==='vfwd')E('video','video').currentTime+=a==='vfwd'?10:-10;
+ else if(a==='key'){const k=b.textContent;
+  if(k==='C')expr='';else if(k==='='){try{expr=String(+Function('return '+expr.replace(/×/g,'*').replace(/÷/g,'/').replace(/−/g,'-').replace(/(^|[^\d.])0+(?=\d)/g,'$1'))().toFixed(8))}catch{expr=''}}else expr+=k;
+  E('calc','#out').textContent=expr||'0'}
+ else if(a==='swgo'){if(swStart){swT+=Date.now()-swStart;swStart=0}else swStart=Date.now()}
+ else if(a==='swreset')swT=swStart=0;
+ else if(a==='photo')photo();
+ else if(a==='torch'){const tr=cam.srcObject?.getVideoTracks()[0];if(!tr?.getCapabilities?.().torch)say('Torch is not available here');else{torch=!torch;tr.applyConstraints({advanced:[{torch}]})}}
+ else if(a==='voice')voice();
+ else if(a==='gather'){const on=Object.values(wins).filter(w=>w.visible),d=forward();on.forEach((w,i)=>moveTo(w,d.clone().applyAxisAngle(Y,-rad((i-(on.length-1)/2)*26))))}
+ else if(a==='back'||a==='fwd')yt('seekTo',[ytTime+(a==='fwd'?10:-10),true]);
+ else yt(a);
+ save();
+});
+
+function toScreen(l){
+ const s=Math.max(innerWidth/cam.videoWidth,innerHeight/cam.videoHeight),w=cam.videoWidth*s,h=cam.videoHeight*s;
+ return {x:l.x*w-(w-innerWidth)/2,y:l.y*h-(h-innerHeight)/2};
+}
+function draw(s,c){
+ const p=room.worldToLocal(ray(c.x,c.y).multiplyScalar(R*.95));
+ if(!s.pts||s.pts.length>24){s.pts=[s.pts?s.pts[s.pts.length-1]:p];s.line=new THREE.Mesh(new THREE.BufferGeometry(),new THREE.MeshBasicMaterial({color}));ink.add(s.line)}
+ if(p.distanceTo(s.pts[s.pts.length-1])<5)return;
+ s.pts.push(p);s.line.geometry.dispose();
+ s.line.geometry=new THREE.TubeGeometry(new THREE.CatmullRomCurve3(s.pts),s.pts.length*2,3,4);
+}
+const BONES=[[0,1,2,3,4],[0,5,6,7,8],[5,9,10,11,12],[9,13,14,15,16],[13,17,18,19,20],[0,17]];
+const state=[{},{}];let nextAt=0,palmAt=0,palmUsed=false,tracker,last=-1;
+function hand(points,s){
+ const p=points.map(toScreen),d=(a,b)=>Math.hypot(p[a].x-p[b].x,p[a].y-p[b].y),up=i=>d(i,0)>d(i-2,0)*1.2;
+ const c={x:(p[4].x+p[8].x)/2,y:(p[4].y+p[8].y)/2},prev=s.at||c,now=performance.now();
+ const pinch=d(4,8)/d(0,9)<(s.pinch?0.5:0.28);
+ if(pinch&&!s.pinch){
+  const el=document.elementFromPoint(c.x,c.y),btn=el?.closest('button'),win=el?.closest('.win');
+  if(btn)btn.click();
+  else if(drawing)s.mode='draw';
+  else if(win){s.mode='move';s.obj=win.obj;const q=onScreen(win.obj);s.dx=q.x-c.x;s.dy=q.y-c.y}
+  else if(toy.visible&&new THREE.Raycaster(camera.position,ray(c.x,c.y)).intersectObject(toy).length)s.mode='spin';
+ }
+ if(pinch){
+  if(s.mode==='move')moveTo(s.obj,ray(c.x+s.dx,c.y+s.dy));
+  else if(s.mode==='draw')draw(s,c);
+  else if(s.mode==='spin'){toy.rotateOnWorldAxis(Y,(c.x-prev.x)/60);toy.rotateX((c.y-prev.y)/60)}
+ }else if(s.pinch){s.mode=s.pts=null;save()}
+ s.pinch=pinch;s.at=c;
+ const pointing=!pinch&&up(8)&&!up(12)&&!up(16)&&!up(20);
+ const tip=pointing?document.elementFromPoint(p[8].x,p[8].y)?.closest('button'):null;
+ if(tip!==s.tip){s.tip=tip;s.since=now;s.done=false}
+ else if(tip&&!s.done&&now-s.since>900){s.done=true;tip.click()}
+ hx.strokeStyle='#ffffffaa';hx.lineWidth=2;
+ for(const chain of BONES){hx.beginPath();chain.forEach(i=>hx.lineTo(p[i].x,p[i].y));hx.stroke()}
+ hx.fillStyle='#fff';for(const q of p){hx.beginPath();hx.arc(q.x,q.y,3,0,7);hx.fill()}
+ const at=pointing?p[8]:c;
+ hx.strokeStyle=pinch?'#ffb000':'#4fe3ff';hx.lineWidth=3;hx.beginPath();hx.arc(at.x,at.y,pinch?8:13,0,7);hx.stroke();
+ if(tip&&!s.done){hx.beginPath();hx.arc(at.x,at.y,20,0,(now-s.since)/900*6.28);hx.stroke()}
+ return !pinch&&[8,12,16,20].every(up);
+}
+function loop(){
+ requestAnimationFrame(loop);
+ if(camera.quaternion.angleTo(tq)>.004)camera.quaternion.slerp(tq,.4);
+ css.render(scene,camera);
+ const solid=toy.visible||ink.children.length>0;
+ $('#gl').hidden=!solid;if(solid)gl.render(scene,camera);
+ const now=performance.now();
+ if(!tracker||now<nextAt||cam.currentTime===last)return;
+ last=cam.currentTime;
+ const hands=tracker.detectForVideo(cam,now).landmarks,took=performance.now()-now;
+ // leave the phone time to draw; check less often when no hand is in view
+ nextAt=now+(hands.length?Math.max(50,took*2):Math.max(160,took*3));
+ hx.clearRect(0,0,hc.width,hc.height);
+ const open=hands.map((h,i)=>hand(h,state[i]));
+ if(!hands.length)state[0]={};
+ const k=open.indexOf(true);
+ if(k<0){palmAt=0;palmUsed=false}
+ else{palmAt||=now;if(!palmUsed&&now-palmAt>900){palmUsed=true;showMenu(state[k].at.x,state[k].at.y)}}
+}
+$('#go').onclick=async()=>{
+ try{
+  await window.DeviceOrientationEvent?.requestPermission?.();
+  addEventListener('deviceorientation',orient);
+  document.documentElement.requestFullscreen?.().then(()=>screen.orientation.lock('landscape')).catch(()=>{});
+  cam.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:640,height:360,frameRate:30}});
+  await cam.play();$('#start').hidden=true;size();
+  restore();for(const [n,o] of Object.entries(wins))if(o.visible)load(n);weather();
+  say('Loading hand tracking…',60000);
+  const base='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+  const {HandLandmarker,FilesetResolver}=await import(base+'/vision_bundle.mjs');
+  const files=await FilesetResolver.forVisionTasks(base+'/wasm');
+  const make=delegate=>HandLandmarker.createFromOptions(files,{runningMode:'VIDEO',numHands:1,baseOptions:{delegate,modelAssetPath:'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task'}});
+  tracker=await make('GPU').catch(()=>make('CPU'));
+  say('Ready. Show an open palm for the menu.',5000);
+ }catch(e){say(`Could not start: ${e.message}`,60000)}
+};
+addEventListener('resize',size);size();loop();
+</script>
+</body>
+</html>
